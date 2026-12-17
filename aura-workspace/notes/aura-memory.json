@@ -1,0 +1,4 @@
+{
+  "preferences": ["small PRs", "SRP Batcher first", "_camelCase private fields"],
+  "project": "NebulaForge"
+}
