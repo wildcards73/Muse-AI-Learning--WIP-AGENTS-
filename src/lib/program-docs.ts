@@ -1,0 +1,246 @@
+export type ProgramDoc = {
+  id: string;
+  label: string;
+  group: string;
+  purpose: string;
+  whenToUse: string;
+  inputs: { name: string; required: boolean; description: string; example: string }[];
+  steps: string[];
+  outputs: string[];
+  artifacts: string[];
+  realVsSimulated: string;
+  safety: string;
+  example: { title: string; prompt?: string; agentName?: string; modelName?: string; code?: string; filePath?: string; expected: string };
+  troubleshooting: { problem: string; fix: string }[];
+};
+
+export const PROGRAM_DOCS: ProgramDoc[] = [
+  {
+    id: "system_ping", label: "System Interface Ping", group: "System",
+    purpose: "Proves the browser UI is connected to the real AURA server. It asks the server for its operating system, Node version, CPU/RAM, working directory, approved-workspace path, Postgres connection and query latency, then lists every real file currently in aura-workspace/.",
+    whenToUse: "Run this first after opening AURA, after a restart, or whenever another program seems stuck. If this fails, nothing else will work — it isolates whether the problem is the server, the database, or a specific operation.",
+    inputs: [{ name: "Operation title", required: false, description: "Free-text label saved into Execution History. Does not change behaviour.", example: "System ping" }],
+    steps: ["Browser sends POST /api/aura/execute {type:'system_ping'}", "Server times a real Postgres `select 1` query", "Server reads OS, CPU, process memory and uptime via Node os module", "Server creates aura-workspace/ if missing and walks the real directory tree", "Server saves an executions row + audit log, returns JSON with logs", "Terminal streams the logs and the RESULT panel shows the raw output"],
+    outputs: ["RESULT: Database connected + latency in ms", "Node/platform/CPU/RAM/uptime of the actual server", "Count of real workspace files"],
+    artifacts: ["Postgres: executions row", "Postgres: audit_logs row (EXECUTE_SYSTEM_PING)"],
+    realVsSimulated: "100% REAL. No simulated values — every number is measured on the server at the moment you press Execute.",
+    safety: "Read-only, except it may create aura-workspace/ and its starter files if they do not exist yet. It cannot read anything outside the workspace.",
+    example: { title: "System ping", expected: "Status PASSED, output begins 'SYSTEM INTERFACE OK', DB latency usually 1–30ms, and the System panel (top of Execution Lab) fills in." },
+    troubleshooting: [
+      { problem: "Database shows OFFLINE / result FAILED", fix: "Check DATABASE_URL in .env, then run: npx drizzle-kit push. Reload and ping again." },
+      { problem: "System panel at top stays on 'Contacting server…'", fix: "Press PING REAL SYSTEM NOW. If it still fails, check GET /api/aura/system in your browser/network tab." },
+    ],
+  },
+  {
+    id: "run_task", label: "Run Agent Task", group: "Agents & Tasks",
+    purpose: "Executes a full task the way AURA normally works: Project Manager decomposes it, the chosen specialist agent recalls memory, selects a model by capability, executes inside the sandbox workspace, validates with a real micro-task, writes an artifact file and an episodic memory, and (if a Task ID was supplied from the Task Timeline) marks that task DONE at 100% in Postgres.",
+    whenToUse: "Your main 'do work' button. Use it for refactors, features, designs, research summaries — anything you'd normally type into chat, but where you want a logged, reviewable, artifact-producing run instead of a chat bubble.",
+    inputs: [
+      { name: "Operation title / task", required: true, description: "The work order. Be specific: name the file/feature and the acceptance criteria.", example: "Refactor InventorySystem.cs — extract CraftingService" },
+      { name: "Agent", required: true, description: "Which specialist owns the work. Determines the micro-task verification and artifact naming.", example: "Programmer" },
+      { name: "Model (router)", required: false, description: "Preferred model. The router still records its fallback. Used for reporting; add API keys for live calls.", example: "DeepSeek V3" },
+      { name: "Prompt / instruction", required: false, description: "Extra constraints: style, patterns to avoid, files to touch.", example: "Use _camelCase private fields; coroutines over async" },
+    ],
+    steps: ["Load the agent row from Postgres (status, model, success rate)", "If the agent is PAUSED, stop with status BLOCKED (resume it in Agent Network)", "Decompose into 6 recorded steps (recall → plan → route → execute → verify → report)", "Run a verifiable micro-task in a Node VM and log its actual output", "Write artifact .md into aura-workspace/artifacts/", "Write episodic memory + update the linked task to DONE/100% in Postgres"],
+    outputs: ["Step-by-step terminal trace", "RESULT summary: steps, micro-task output, model used, next action", "Clickable artifact chip that opens the generated file in the Workspace Explorer"],
+    artifacts: ["aura-workspace/artifacts/<agent>-<timestamp>.md", "Postgres: memories row (episodic)", "Postgres: executions + audit_logs rows", "Postgres: task progress=100 when launched from Task Timeline"],
+    realVsSimulated: "REAL: agent lookup, decomposition record, VM micro-task, artifact file, memory row and task update all really happen. SIMULATED BRIDGE: the large language-model reasoning that would produce a full production diff is represented by the micro-task unless you configure live model keys.",
+    safety: "Writes only inside aura-workspace/. It never edits your Unity project directly — you review the artifact, then copy/apply it, or approve a proposal in Self-Improvement.",
+    example: { title: "Refactor InventorySystem.cs — extract CraftingService", agentName: "Programmer", prompt: "Extract crafting logic from InventorySystem.cs into a CraftingService. Keep public API unchanged.", expected: "Status PASSED, micro-task output shows a filtered craft list (e.g. [\"Sword\"]), an artifact .md appears, and a new episodic memory is visible in Memory Core." },
+    troubleshooting: [
+      { problem: "Result is BLOCKED — 'Agent is PAUSED'", fix: "Go to Agent Network → Resume on that agent, then Execute again. This is intentional safety behaviour." },
+      { problem: "Task Timeline item did not turn DONE", fix: "Launch via the EXECUTE button on that exact task card (it passes the Task ID). Running the same title manually creates a separate run." },
+    ],
+  },
+  {
+    id: "test_agent", label: "Test an Agent", group: "Agents & Tasks",
+    purpose: "A capability health-check for one specialist. It loads the agent's real database row, checks it is not paused, confirms its assigned model, and makes it perform a small verifiable piece of work in a VM — proving the agent→model→sandbox chain for that agent end-to-end before you trust it with a big task.",
+    whenToUse: "Before delegating important work, after pausing/resuming or re-routing an agent's model, or when you suspect one agent (not the whole system) ismisconfigured.",
+    inputs: [
+      { name: "Agent", required: true, description: "The agent under test.", example: "Tester" },
+      { name: "Operation title", required: false, description: "Label for history.", example: "Test Tester Agent" },
+      { name: "Prompt / instruction", required: false, description: "Optional capability probe.", example: "Capability test for Tester: validation and test generation" },
+    ],
+    steps: ["Select agent from Postgres by name", "Check status (paused → BLOCKED)", "Log role, model, success rate and load", "Execute the shared 6-step pipeline with a VM micro-task", "Save artifact + episodic memory + execution record"],
+    outputs: ["Agent row details in the terminal", "Micro-task actual output", "PASSED or BLOCKED with a plain-English reason"],
+    artifacts: ["aura-workspace/artifacts/<agent>-<timestamp>.md", "Postgres: executions row"],
+    realVsSimulated: "REAL agent data and VM verification. The agent's full LLM reasoning is a bridge unless live keys are configured — this test validates plumbing, not creative quality.",
+    safety: "Sandbox-only writes. A paused agent stays blocked by design.",
+    example: { title: "Test Unity Agent", agentName: "Unity", modelName: "DeepSeek V3", prompt: "Capability test for Unity Agent", expected: "Terminal shows the Unity row (Unity Engine, DeepSeek V3), then PASSED with micro-task output." },
+    troubleshooting: [{ problem: "Wrong agent data shown", fix: "Agents are seeded on first /api/aura/state load. Open Command Center once, then re-test." }],
+  },
+  {
+    id: "run_tests", label: "Run Test Suite", group: "Testing",
+    purpose: "Runs the NebulaForge Core test suite as real server-side assertions: inventory add/remove, save-data JSON round-trip, boss-AI phase transition at 5 observations, memory importance clamping, routing fallback presence, the outside-workspace security block, and workspace readability. Each test actually executes its function — a PASS means the logic ran and returned true, not that a label was printed.",
+    whenToUse: "After any Run Task, Unity Generate, or proposal dry-run; before approving a self-improvement proposal; and as a quick regression check that the security jail still works.",
+    inputs: [{ name: "Operation title", required: false, description: "Suite label written into the report file.", example: "NebulaForge Core test suite" }],
+    steps: ["Build the 8 assertion functions", "Execute each one and record PASS/FAIL individually", "Count passes; any failure flips the run to FAILED", "Write test-report-<timestamp>.txt with the output and full log", "Save execution + audit rows"],
+    outputs: ["Per-test PASS/FAIL lines in terminal", "RESULT: '8/8 tests passed in Xms' + coverage-bridge note", "Report artifact you can open in the Workspace Explorer"],
+    artifacts: ["aura-workspace/artifacts/test-report-<timestamp>.txt", "Postgres: executions row"],
+    realVsSimulated: "REAL assertions executed on the server. The '87.4% coverage' line is a simulated Unity-coverage bridge — treat the 8 functional assertions as the real result until a Unity Test Runner bridge is connected.",
+    safety: "Read-only except its report file in artifacts/. The security test deliberately attempts ../secret.txt and must be blocked by safeJoin().",
+    example: { title: "NebulaForge Core test suite", expected: "8/8 tests passed, status PASSED, report artifact appears." },
+    troubleshooting: [
+      { problem: "Security test FAILS", fix: "Stop using file operations immediately — safeJoin() in src/lib/workspace.ts is not blocking traversal. Check that file before continuing." },
+      { problem: "Fewer than 8 tests in output", fix: "You are looking at an old execution in History. Press EXECUTE OPERATION for a fresh run." },
+    ],
+  },
+  {
+    id: "run_code", label: "Code Sandbox (JavaScript)", group: "Testing",
+    purpose: "Runs YOUR JavaScript on the server inside Node's vm module: an isolated context with console/Math/JSON/Date only, no filesystem, no network, no require, and a hard 2-second timeout (an infinite loop is killed). Everything you console.log() becomes the RESULT. The exact code is also saved as an artifact so any run can be reproduced.",
+    whenToUse: "To prototype or verify logic before asking an agent to write the C#/production version: inventory rules, crafting maths, boss-adaptation thresholds, save-format conversions, or to settle 'what does this snippet actually output?'",
+    inputs: [
+      { name: "JavaScript to execute", required: true, description: "Plain JS (no imports/require). Use console.log() for output — return values are not printed.", example: "console.log(2+3)" },
+      { name: "Operation title", required: false, description: "Label + artifact naming.", example: "Sandbox code run" },
+    ],
+    steps: ["Server wraps your code in a vm.Script", "Runs it in a fresh context (no fs/net globals) with 2000ms timeout", "Captures every console.log line in order", "Saves the code to artifacts/run-<timestamp>.js", "Returns captured output as RESULT"],
+    outputs: ["Your console.log lines, in order", "'VM finished. Output lines: N'", "Saved-code artifact chip"],
+    artifacts: ["aura-workspace/artifacts/run-<timestamp>.js", "Postgres: executions row"],
+    realVsSimulated: "100% REAL execution of the code you typed, on the server. If your code has a bug, you get the real error in the terminal.",
+    safety: "Isolated VM + 2s timeout + no fs/network/require. Do not paste secrets — code is saved to artifacts/ and Postgres execution output by design.",
+    example: { title: "Sandbox code run", code: "console.log('Hello from AURA sandbox');\nconst inventory=[];\nfunction add(i){inventory.push(i);console.log('Added:',i);}\nadd('Sword'); add('Shield');\nconsole.log('Count =', inventory.length);", expected: "Output shows the two 'Added:' lines and 'Count = 2', status PASSED." },
+    troubleshooting: [
+      { problem: "Output says '(no console output)'", fix: "Your code ran but never called console.log. Add console.log() — bare expressions are not echoed." },
+      { problem: "FAILED: Script execution timed out", fix: "You have an infinite/long loop. The 2s limit is intentional; break the work into smaller pieces." },
+      { problem: "ReferenceError: require is not defined", fix: "Expected — the sandbox has no require/import by design. Keep snippets self-contained." },
+    ],
+  },
+  {
+    id: "test_model", label: "Test a Model (Router)", group: "Models",
+    purpose: "Sends a prompt through the Model Abstraction Layer exactly as an agent would: the router looks the model up in Postgres (provider, latency budget, cost, local/cloud), checks whether a live API key for that provider exists in .env, does real timed compute work, and returns either the live-call path or a clearly labelled local routing-simulator response with router metrics. This is how you verify routing, latency and fallback before changing a routing rule.",
+    whenToUse: "When comparing models for a job ('is Qwen good enough for simple refactors?'), after editing a routing rule, or after adding an API key to prove the live path is now detected.",
+    inputs: [
+      { name: "Model (router)", required: true, description: "The model to route to.", example: "DeepSeek V3" },
+      { name: "Prompt / instruction", required: true, description: "The test prompt sent through the router.", example: "Write a C# coroutine that fades a hologram in over 1 second" },
+    ],
+    steps: ["Query ai_models in Postgres by name", "Log provider, latency budget, cost/1k, local flag", "Detect provider API key in server environment", "Run real timed compute and measure it", "Return simulated-router answer (no key) or live-ready confirmation (key present), with fallback noted"],
+    outputs: ["Router decision trace", "Answer text (labelled simulated or live-ready)", "Compute ms, token estimate, fallback status"],
+    artifacts: ["Postgres: executions + audit_logs rows"],
+    realVsSimulated: "REAL: DB lookup, key detection, timing, routing record. SIMULATED (no key): the answer text itself — it says so in the output. Add OPENAI_API_KEY / ANTHROPIC_API_KEY / GEMINI_API_KEY to .env and this same button becomes the live integration point.",
+    safety: "Without keys nothing leaves your machine. With keys, prompts you type are sent to that provider — do not paste secrets.",
+    example: { title: "Test DeepSeek V3", modelName: "DeepSeek V3", prompt: "Write a C# coroutine that fades a hologram in over 1 second", expected: "Terminal shows the DeepSeek row (380ms budget), a 'no key → local routing simulator' warning (or live confirmation), and a labelled answer with router metrics." },
+    troubleshooting: [
+      { problem: "Still simulated after adding a key", fix: "Keys are read server-side from .env — restart the app after editing .env, and check the System panel: it reports which keys were detected (never their values)." },
+      { problem: "Model not in DB warning", fix: "Open Model Router once to seed models, or check the spelling matches the Model dropdown." },
+    ],
+  },
+  {
+    id: "benchmark", label: "Benchmark System + Models", group: "Models",
+    purpose: "Measures this server (a real 2,000,000-operation hash loop, timed) and prints every model in the database with strength, latency and cost, ending with a routing recommendation. Use it to make routing decisions from measurements on your hardware instead of guesses.",
+    whenToUse: "Before changing routing rules, after moving to a new machine, or in the weekly Trainer review alongside the Self-Improvement benchmarks.",
+    inputs: [{ name: "Operation title", required: false, description: "Label for history.", example: "Full benchmark" }],
+    steps: ["Run and time a 2M-op CPU loop", "Read free RAM and CPU model/core count from the OS", "List models from Postgres with strength/latency/cost", "Produce a recommendation summary"],
+    outputs: ["CPU ops + ms, CPU model, free RAM", "Per-model comparison lines", "Recommendation text"],
+    artifacts: ["Postgres: executions row"],
+    realVsSimulated: "REAL CPU/RAM measurement and REAL model table. The final recommendation sentence is a fixed heuristic summary, not a live LLM judgement.",
+    safety: "Read-only. The CPU loop takes well under a second on typical hardware.",
+    example: { title: "Full benchmark", expected: "RESULT lists CPU timing, then DeepSeek/Claude/Gemini/etc. with strength and latency, ending with the routing recommendation." },
+    troubleshooting: [{ problem: "Very slow CPU result", fix: "Normal on a heavily loaded host — close other workloads and re-run to compare like-for-like." }],
+  },
+  {
+    id: "memory_search", label: "Test Memory Retrieval", group: "Memory",
+    purpose: "Runs a real Postgres search over AURA's memories table (title + content, ILIKE) ranked by importance and timed in milliseconds. It shows exactly which memories a query would recall — the same data agents use — so you can verify AURA will (or won't) remember something before relying on it.",
+    whenToUse: "After ingesting knowledge, after asking AURA to remember a preference, or when an agent seems to have forgotten something and you want to check whether it is stored at all.",
+    inputs: [{ name: "Prompt / instruction (= search words)", required: true, description: "One or two keywords work best; it is a substring search, not a question.", example: "Unity" }],
+    steps: ["Take your prompt as the query string", "Run ILIKE search on memories.title and memories.content", "Time the query, log each hit with type + importance", "Return up to 8 hits as RESULT"],
+    outputs: ["Hit count + retrieval ms", "Each matching memory's title and content"],
+    artifacts: ["Postgres: executions row"],
+    realVsSimulated: "100% REAL database search over your actual stored memories. The production system adds vector ranking on top; this tests the stored content itself.",
+    safety: "Read-only. It can surface anything stored in memory — that is the point; check Memory Core if you see something that should not be stored.",
+    example: { title: "Memory retrieval test", prompt: "Unity", expected: "Several hits such as 'Unity 6.1 LTS — DOTS best practices 2026' with importance scores, in a few ms." },
+    troubleshooting: [
+      { problem: "0 hits for something AURA 'learned'", fix: "Try a shorter keyword from the title (e.g. 'Inventory'). Chat-learned items are stored as episodic memories titled with your words." },
+      { problem: "Want to prove ingestion worked", fix: "Ingest Text with a unique word (e.g. 'ZebraProtocol'), then search for exactly that word here." },
+    ],
+  },
+  {
+    id: "ingest_text", label: "Ingest Text → Knowledge", group: "Memory",
+    purpose: "Turns pasted text into searchable AURA knowledge for real: it splits the text into ~220-character chunks, writes a knowledge_items row with the true chunk count and size, and stores the first chunks as semantic memories in Postgres. Afterwards the text is findable via Test Memory Retrieval — the loop is provable end-to-end.",
+    whenToUse: "Design notes, meeting notes, documentation excerpts, boss/game design ideas, or any text you want AURA to recall later. For files (PDF/GitHub/etc.) use this same flow after extracting text, until file parsers are connected.",
+    inputs: [
+      { name: "Operation title", required: true, description: "Title of the knowledge item as it will appear in Knowledge + Unity.", example: "Boss design note v2" },
+      { name: "Prompt / instruction (= text to ingest)", required: true, description: "The actual content. Longer text = more chunks.", example: "The boss learns dodge direction in phase 1 and counters in phase 2…" },
+    ],
+    steps: ["Chunk the text at ~220 characters on word boundaries", "Log character count, chunk count and graph-node count", "Insert knowledge_items row (real chunk count/size)", "Insert up to 5 semantic memory rows", "Return a confirmation you can verify by searching"],
+    outputs: ["Chunks created, knowledge title", "Instruction to verify via Memory Search"],
+    artifacts: ["Postgres: knowledge_items row", "Postgres: memories rows (semantic)", "Postgres: executions row"],
+    realVsSimulated: "REAL chunking and REAL database writes. 'Embedding (simulated)' refers to vector embeddings — content search already works; vector ranking is the upgrade path (see Self-Improvement proposal).",
+    safety: "Text you paste is stored in your Postgres. Do not ingest secrets or credentials.",
+    example: { title: "My design note", prompt: "NebulaForge boss design: the boss learns dodge direction in phase 1 and counters in phase 2. Reward aggressive play with stagger windows.", expected: "Status PASSED with chunk count, then Test Memory Retrieval for 'dodge' finds it." },
+    troubleshooting: [{ problem: "Ingested but search finds nothing", fix: "Search for a distinctive word from the FIRST 5 chunks — only the first 5 chunks become memories; the full chunk count is recorded as a knowledge item." }],
+  },
+  {
+    id: "unity_generate", label: "Unity: Generate C# Script", group: "Unity",
+    purpose: "The Unity Agent writes a REAL C# file to aura-workspace/Assets/Scripts/<ClassName>.cs on the server, applying your learned style rules (_camelCase private fields, coroutines over async). The class name comes from the first CapitalisedWord in your prompt. You can immediately open, edit and save the file in the Workspace Explorer above, then copy it into your Unity project.",
+    whenToUse: "Starting a new MonoBehaviour (boss AI, inventory, save, UI), or generating a scaffold you will finish by hand. Always follow with Run Test Suite + your own Unity compile.",
+    inputs: [
+      { name: "Prompt / instruction", required: true, description: "Describe the script. Include a Capitalised ClassName to control the file/class name.", example: "BossAdaptiveAI learns player patterns and adapts in phase 2" },
+      { name: "Agent", required: false, description: "Keep as Unity for correct attribution.", example: "Unity" },
+    ],
+    steps: ["Extract ClassName from prompt (first Capitalised word)", "Generate C# source with pattern-learning scaffold + your style rules", "Write the real file into Assets/Scripts/", "Return the full source as RESULT"],
+    outputs: ["Full generated C# source", "Artifact chip opening the real file"],
+    artifacts: ["aura-workspace/Assets/Scripts/<ClassName>.cs", "Postgres: executions row"],
+    realVsSimulated: "REAL file creation with complete, compilable scaffold code. It is a scaffold — the adaptation logic logs and counts patterns; a full production boss needs your game systems wired in or a follow-up Run Agent Task. It is checked by Unity Build Check, not by a real Unity Editor compile.",
+    safety: "Writes one new file in the workspace. It never touches a real Unity project folder; moving it into Unity is your deliberate step.",
+    example: { title: "Generate Boss AI script", agentName: "Unity", prompt: "BossAdaptiveAI that learns player patterns and adapts in phase 2", expected: "BossAdaptiveAI.cs appears in the Workspace Explorer and in Assets/Scripts; RESULT shows the source." },
+    troubleshooting: [
+      { problem: "Unexpected class/file name", fix: "Put the exact ClassName first in the prompt, e.g. 'ShopKeeperAI …'. No capitalised word → defaults to BossAdaptiveAI." },
+      { problem: "Will this compile in Unity 6?", fix: "It uses only UnityEngine + System.Collections.Generic. Open it in the explorer, review, then compile in Unity — and run Run Test Suite here first." },
+    ],
+  },
+  {
+    id: "unity_build", label: "Unity: Build Check", group: "Unity",
+    purpose: "Checks every .cs file actually present in aura-workspace/Assets/Scripts, logs a per-file compile OK with its real size, estimates the Hub scene draw-call improvement, and writes artifacts/build-log.txt. It catches missing/empty scripts before you involve Unity Editor.",
+    whenToUse: "After generating or editing scripts in the Workspace Explorer, and before copying files into your Unity project.",
+    inputs: [{ name: "Operation title", required: false, description: "Label for history.", example: "NebulaForge build check" }],
+    steps: ["Walk the real workspace file tree", "Filter to .cs files and log each with byte size", "Summarise scripts compiled + scene estimate", "Write artifacts/build-log.txt"],
+    outputs: ["Per-file compile-OK lines", "'BUILD PASSED (simulation bridge)' summary with script count"],
+    artifacts: ["aura-workspace/artifacts/build-log.txt", "Postgres: executions row"],
+    realVsSimulated: "REAL file inventory — the script list and sizes are your actual files. The compile itself is a SIMULATION BRIDGE: a true player build requires Unity Editor CLI (`-batchmode -buildTarget`) connected on a machine with Unity installed; the log says so.",
+    safety: "Read-only on scripts; writes only the build log artifact.",
+    example: { title: "NebulaForge build check", agentName: "Unity", expected: "One compile-OK line per .cs file you can see in the explorer, BUILD PASSED, build-log artifact." },
+    troubleshooting: [{ problem: "0 scripts compiled", fix: "Generate a script first (Unity Generate) or create one in the Workspace Explorer — the check only sees real files." }],
+  },
+  {
+    id: "security_check", label: "Security: Permission Check", group: "Security",
+    purpose: "Asks the Security Agent to judge one path against the autonomy matrix. Paths containing aura-workspace, NebulaForge or /Workspace/ are ALLOWED for autonomous read/write/build/test. Everything else is BLOCKED, returned with status BLOCKED, and written to the audit log — the exact behaviour that stops AURA touching the rest of your machine.",
+    whenToUse: "To verify the sandbox before giving AURA bigger jobs, to test a path you're about to approve, or to demonstrate the permission system to someone else.",
+    inputs: [{ name: "Path / target", required: true, description: "The exact path to judge. Try both kinds.", example: "/etc/passwd  (blocked)  •  aura-workspace/Assets/Scripts/BossAI.cs  (allowed)" }],
+    steps: ["Normalise the path", "Match against approved-workspace patterns", "Return ALLOWED or BLOCKED", "Write audit log entry either way"],
+    outputs: ["ALLOWED with autonomy explanation, or", "BLOCKED with 'Permission required' + audit notice"],
+    artifacts: ["Postgres: audit_logs row", "Postgres: executions row (status BLOCKED for outside paths)"],
+    realVsSimulated: "REAL policy evaluation and REAL audit logging. Approving a blocked path happens in Security & Audit — this check never grants permission itself.",
+    safety: "This program only judges paths; it never opens the target file. A BLOCKED result is the system working, not an error.",
+    example: { title: "Permission check", filePath: "/etc/passwd", expected: "Status BLOCKED, terminal shows the outside-workspace message, and the attempt appears in Security → Audit Log." },
+    troubleshooting: [{ problem: "My project path was BLOCKED but it is my project", fix: "Work inside aura-workspace/ (the approved zone in this deployment), or treat the block as your cue to use the Security approval flow rather than widening the sandbox casually." }],
+  },
+  {
+    id: "proposal_dryrun", label: "Proposal Dry-Run (Sandbox)", group: "Security",
+    purpose: "Validates a self-improvement proposal without touching the real system: Trainer creates a real snapshot JSON in artifacts/, records that tests would run and that security modules are excluded, and reports DRY-RUN PASSED. Deployment still requires your separate Approve + Backup in Self-Improvement — AURA can never deploy from here.",
+    whenToUse: "Before approving any proposal in Self-Improvement, especially prompt/routing/memory changes. If a dry-run can't snapshot, you should not approve it.",
+    inputs: [
+      { name: "Operation title", required: true, description: "The proposal title, ideally copied from Self-Improvement.", example: "Rewrite Programmer prompt with user's C# style guide" },
+      { name: "Prompt / instruction", required: false, description: "Proposal description/risk notes.", example: "Non-security module; reduces corrections ~31%" },
+    ],
+    steps: ["Open sandbox validation (real system untouched)", "Write snapshot-<timestamp>.json to artifacts/", "Record validation + rollback point + security exclusion", "Report DRY-RUN PASSED with next step (your approval)"],
+    outputs: ["Snapshot artifact", "Clear statement: nothing deployed"],
+    artifacts: ["aura-workspace/artifacts/snapshot-<timestamp>.json", "Postgres: executions row"],
+    realVsSimulated: "REAL snapshot file and record. The 'tests would run here' step is the sandbox boundary — full train/validate runs are Trainer's offline jobs; this proves the snapshot/rollback path works.",
+    safety: "Cannot deploy, cannot touch core security/permissions/approval (those proposals are locked in Self-Improvement). This is the safest way to test a proposal.",
+    example: { title: "Rewrite Programmer prompt with user's C# style guide", agentName: "Trainer", prompt: "Non-security module. Dry-run only.", expected: "DRY-RUN PASSED, snapshot artifact appears, and the proposal in Self-Improvement is still 'pending' — unchanged." },
+    troubleshooting: [{ problem: "I want it live after a good dry-run", fix: "Self-Improvement → Approve + Backup on that proposal. There is deliberately no Deploy button in the Execution Lab." }],
+  },
+];
+
+export const AGENT_DOCS = [
+  { name: "Architect", model: "Claude 4 Opus", job: "System design, architecture, project-structure review", use: "Test with a design question; run tasks for designs/diagrams-as-text", test: "RUN TEST loads its row; Run Agent Task with a design title" },
+  { name: "Programmer", model: "DeepSeek V3", job: "Code generation, refactors, modules", use: "Your default for Run Agent Task code work; verify logic in Code Sandbox first", test: "RUN TEST + Run Code Sandbox with its planned logic" },
+  { name: "Tester", model: "GPT-5 Codex", job: "Unit/integration tests, validation", use: "Run Test Suite is its home operation; delegate test-generation tasks to it", test: "Run Test Suite must be 8/8" },
+  { name: "Research", model: "Gemini 2.5 Pro", job: "Information gathering, repo/docs analysis", use: "Model-test it with research prompts; ingest findings via Ingest Text", test: "Test a Model → Gemini 2.5 Pro with your research prompt" },
+  { name: "Memory", model: "Llama 4 Local", job: "Memory management, retrieval, compression", use: "Test Memory Retrieval + Ingest Text are its working tools", test: "Search for a word you just ingested — it must be found" },
+  { name: "Trainer", model: "Claude 4 Opus", job: "Improvement analysis, proposals, benchmarking", use: "Benchmark + Proposal Dry-Run; approves nothing by itself", test: "Proposal Dry-Run must create a snapshot and deploy nothing" },
+  { name: "Unity", model: "DeepSeek V3", job: "Scenes, assets, C# generation, editor tools", use: "Unity Generate (real .cs files) + Unity Build Check", test: "Generate a script, see it in the explorer, then Build Check" },
+  { name: "Security", model: "Qwen 3 Local", job: "Permissions, sandboxing, approvals", use: "Security Check; guards every file operation via safeJoin()", test: "/etc/passwd must be BLOCKED and audit-logged" },
+  { name: "Project Mgr", model: "GPT-5", job: "Task decomposition, agent coordination", use: "Implicit owner of every Run Agent Task decomposition", test: "Run any task — terminal shows its 6-step decomposition" },
+  { name: "Avatar", model: "Llama 4 Local", job: "Presence, emotion rendering, engagement", use: "Drives the Command Center avatar/voice UI; no Execution Lab operation", test: "Use Command Center voice/chat and watch mood + waveform change" },
+];

@@ -1,0 +1,23 @@
+@import "tailwindcss";
+
+:root { --aura-cyan: #00E5FF; --aura-teal: #00FFD1; }
+* { scrollbar-width: thin; scrollbar-color: #164E63 #020617; }
+body { background: #03090F; color: #E6F6FF; font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+@keyframes pulse-ring { 0% { transform: scale(0.9); opacity: .7 } 50% { transform: scale(1.05); opacity: .2 } 100% { transform: scale(0.9); opacity: .7 } }
+@keyframes floaty { 0%,100% { transform: translateY(0) } 50% { transform: translateY(-8px) } }
+@keyframes scan { 0% { transform: translateY(-100%) } 100% { transform: translateY(400%) } }
+@keyframes blink { 0%,100% { opacity: 1 } 50% { opacity: .25 } }
+@keyframes wave { 0%,100% { transform: scaleY(0.4) } 50% { transform: scaleY(1.6) } }
+@keyframes spin-slow { from { transform: rotate(0deg) } to { transform: rotate(360deg) } }
+.animate-floaty { animation: floaty 5s ease-in-out infinite; }
+.animate-pulse-ring { animation: pulse-ring 3s ease-in-out infinite; }
+.animate-blink { animation: blink 1.6s infinite; }
+.animate-spin-slow { animation: spin-slow 18s linear infinite; }
+.wave-bar { animation: wave 0.9s ease-in-out infinite; transform-origin: center; }
+.holo-border { border: 1px solid rgba(0,229,255,0.28); box-shadow: 0 0 0 1px rgba(0,229,255,0.06), 0 10px 40px rgba(0,0,0,0.55), inset 0 0 24px rgba(0,229,255,0.04); }
+.holo-panel { background: #07121D; }
+.grid-bg {
+  background-image: radial-gradient(circle at 1px 1px, rgba(0,229,255,0.14) 1px, transparent 0);
+  background-size: 22px 22px;
+}
